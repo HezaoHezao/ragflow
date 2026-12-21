@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -108,25 +109,12 @@ func (s *SoMarkModel) AudioSpeechWithSender(ctx context.Context, modelName *stri
 	return fmt.Errorf("%s: no such method: AudioSpeechWithSender", s.Name())
 }
 
-type soMarkSubmitResponse struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-}
+// maxSoMarkDriverPollFailures caps consecutive transient poll failures.
+const maxSoMarkDriverPollFailures = 5
 
-func (r soMarkSubmitResponse) taskID() string {
-	var data struct {
-		TaskID string `json:"task_id"`
-	}
-	if json.Unmarshal(r.Data, &data) == nil && strings.TrimSpace(data.TaskID) != "" {
-		return strings.TrimSpace(data.TaskID)
-	}
-	var taskID string
-	if json.Unmarshal(r.Data, &taskID) == nil {
-		return strings.TrimSpace(taskID)
-	}
-	return ""
-}
+// soMarkDriverPollInterval is the first delay between polls. It is a variable
+// only so tests can shorten it.
+var soMarkDriverPollInterval = 2 * time.Second
 
 type soMarkPollResponse struct {
 	Code    int    `json:"code"`
@@ -168,10 +156,6 @@ func isSoMarkQueryStatusMessage(message string) bool {
 	}
 }
 
-func soMarkBusinessError(code int) error {
-	return fmt.Errorf("API request rejected (provider error code=%d)", code)
-}
-
 // soMarkFormFileName picks the multipart filename the SoMark API uses for
 // content-type detection. OCRFile has no filename parameter, so the driver
 // sniffs the well-known magic prefixes; anything else defaults to PDF.
@@ -191,8 +175,9 @@ func soMarkFormFileName(content []byte) string {
 // soMarkSubmit uploads the document and returns the async task id. The form
 // mirrors parser.SoMarkSubmit's wire format with the parser defaults for the
 // element/feature switches; the configurable variants stay on the parser
-// path, which reads the knowledge-base setup.
-func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, content []byte, apiKey string) (string, error) {
+// path, which reads the knowledge-base setup. retryBudget bounds the retries of
+// a refused or failed submission; zero sends it once.
+func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, content []byte, apiKey string, retryBudget time.Duration) (string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", soMarkFormFileName(content))
@@ -226,92 +211,63 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 	if err = writer.Close(); err != nil {
 		return "", fmt.Errorf("SoMark finalize form: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, &body)
+	taskID, err := common.SoMarkSubmitTask(ctx, s.baseModel.httpClient, submitURL, writer.FormDataContentType(), body.Bytes(), retryBudget)
 	if err != nil {
-		return "", fmt.Errorf("SoMark request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := s.baseModel.httpClient.Do(req)
-	if err != nil {
+		var refusal *common.SoMarkError
+		if errors.As(err, &refusal) {
+			return "", err
+		}
 		return "", fmt.Errorf("SoMark submit: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("SoMark read submit: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SoMark submit failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
-	}
-	var payload soMarkSubmitResponse
-	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("SoMark decode submit: %w", err)
-	}
-	if payload.Code != 0 {
-		return "", soMarkBusinessError(payload.Code)
-	}
-	taskID := payload.taskID()
-	if taskID == "" {
-		return "", fmt.Errorf("SoMark submit returned no task_id")
 	}
 	return taskID, nil
 }
 
 // soMarkPoll polls the async task until it reaches SUCCESS and returns the
-// result payload. Non-SUCCESS terminal statuses fail the task; anything else
-// keeps polling until the caller's deadline.
+// result payload. FAILED and ERROR fail the task; any other status keeps
+// polling until the caller's deadline. A transient failure is retried against
+// the same task: giving up would leave the caller to submit, and pay, again.
 func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey string) (map[string]any, error) {
-	pollInterval := 2 * time.Second
+	pollInterval := soMarkDriverPollInterval
 	const pollMultiplier = 1.5
 	maxPollInterval := 15 * time.Second
 
+	failures := 0
+	lastStatus := ""
 	for attempt := 1; ; attempt++ {
-		form := url.Values{"task_id": {taskID}}
-		if strings.TrimSpace(apiKey) != "" {
-			form.Set("api_key", apiKey)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, strings.NewReader(form.Encode()))
+		payload, transient, err := s.soMarkPollOnce(ctx, pollURL, taskID, apiKey)
 		if err != nil {
-			return nil, fmt.Errorf("SoMark poll request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := s.baseModel.httpClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("SoMark poll: %w", err)
-		}
-		raw, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("SoMark read poll: %w", readErr)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("SoMark poll failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
-		}
-		var payload soMarkPollResponse
-		if err = json.Unmarshal(raw, &payload); err != nil {
-			return nil, fmt.Errorf("SoMark decode poll: %w", err)
-		}
-		if payload.Code != 0 {
-			return nil, soMarkBusinessError(payload.Code)
-		}
-		switch strings.ToUpper(strings.TrimSpace(payload.Data.Status)) {
-		case "SUCCESS":
-			if payload.Data.Result == nil {
-				return nil, fmt.Errorf("SoMark task %s SUCCESS without result", taskID)
+			if !transient || ctx.Err() != nil {
+				return nil, err
 			}
-			return payload.Data.Result, nil
-		case "FAILED", "ERROR":
-			if message := payload.taskFailureMessage(); message != "" {
-				return nil, fmt.Errorf("SoMark task %s failed with status=%s: %s", taskID, payload.Data.Status, message)
+			failures++
+			if failures >= maxSoMarkDriverPollFailures {
+				return nil, fmt.Errorf("SoMark task %s: %w (after %d consecutive failures)", taskID, err, failures)
 			}
-			return nil, fmt.Errorf("SoMark task %s failed with status=%s; no task error details were returned", taskID, payload.Data.Status)
+			common.Warn("somark poll: retrying",
+				zap.String("task_id", taskID),
+				zap.Int("failures", failures),
+				zap.Error(err))
+		} else {
+			failures = 0
+			lastStatus = payload.Data.Status
+			switch strings.ToUpper(strings.TrimSpace(payload.Data.Status)) {
+			case "SUCCESS":
+				if payload.Data.Result == nil {
+					return nil, fmt.Errorf("SoMark task %s SUCCESS without result", taskID)
+				}
+				return payload.Data.Result, nil
+			case "FAILED", "ERROR":
+				if message := payload.taskFailureMessage(); message != "" {
+					return nil, fmt.Errorf("SoMark task %s failed with status=%s: %s", taskID, payload.Data.Status, message)
+				}
+				return nil, fmt.Errorf("SoMark task %s failed with status=%s; no task error details were returned", taskID, payload.Data.Status)
+			}
+			common.Debug("somark poll: in progress",
+				zap.String("task_id", taskID),
+				zap.Int("attempt", attempt),
+				zap.String("status", payload.Data.Status),
+				zap.Duration("next_poll_in", pollInterval))
 		}
-
-		common.Debug("somark poll: in progress",
-			zap.String("task_id", taskID),
-			zap.Int("attempt", attempt),
-			zap.String("status", payload.Data.Status),
-			zap.Duration("next_poll_in", pollInterval))
 
 		select {
 		case <-time.After(pollInterval):
@@ -320,19 +276,46 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 				ctx.Err(),
 				zap.String("task_id", taskID),
 				zap.Int("attempt", attempt),
-				zap.String("last_status", payload.Data.Status))
+				zap.String("last_status", lastStatus))
 			return nil, ctx.Err()
 		}
 		pollInterval = min(time.Duration(float64(pollInterval)*pollMultiplier), maxPollInterval)
 	}
 }
 
-func soMarkErrorBody(raw []byte) string {
-	const maxErrorBodyBytes = 1024
-	if len(raw) > maxErrorBodyBytes {
-		return string(raw[:maxErrorBodyBytes]) + "..."
+// soMarkPollOnce asks for the task once. transient reports whether asking again
+// may succeed: transport failures, HTTP 429/5xx, unreadable bodies and business
+// errors (SoMark answers a business error for a task it cannot see yet).
+func (s *SoMarkModel) soMarkPollOnce(ctx context.Context, pollURL, taskID, apiKey string) (payload soMarkPollResponse, transient bool, err error) {
+	form := url.Values{"task_id": {taskID}}
+	if strings.TrimSpace(apiKey) != "" {
+		form.Set("api_key", apiKey)
 	}
-	return string(raw)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return payload, false, fmt.Errorf("SoMark poll request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := s.baseModel.httpClient.Do(req)
+	if err != nil {
+		return payload, true, fmt.Errorf("SoMark poll: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, readErr := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		transient = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+		return payload, transient, fmt.Errorf("SoMark poll: %w", common.NewSoMarkError(resp.StatusCode, raw))
+	}
+	if readErr != nil {
+		return payload, true, fmt.Errorf("SoMark read poll: %w", readErr)
+	}
+	if err = json.Unmarshal(raw, &payload); err != nil {
+		return payload, true, fmt.Errorf("SoMark decode poll: %w", err)
+	}
+	if payload.Code != 0 {
+		return payload, true, common.NewSoMarkError(resp.StatusCode, raw)
+	}
+	return payload, false, nil
 }
 
 // soMarkMarkdown flattens the parsed block structure into markdown: titles
@@ -442,7 +425,7 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 		zap.String("model", modelNameValue),
 		zap.Int("content_bytes", len(content)))
 
-	taskID, err := s.soMarkSubmit(ctx, submitURL, content, apiKey)
+	taskID, err := s.soMarkSubmit(ctx, submitURL, content, apiKey, common.SoMarkSubmitRetryBudget)
 	if err != nil {
 		common.Error("somark submit: request failed", err, zap.String("driver", s.Name()))
 		return nil, err
@@ -503,7 +486,8 @@ func (s *SoMarkModel) VerifyOCRConnection(ctx context.Context, apiConfig *APICon
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err = s.soMarkSubmit(ctx, submitURL, soMarkVerificationPNG, apiKey)
+	// The user is waiting for the answer: send the probe once.
+	_, err = s.soMarkSubmit(ctx, submitURL, soMarkVerificationPNG, apiKey, 0)
 	return err
 }
 
