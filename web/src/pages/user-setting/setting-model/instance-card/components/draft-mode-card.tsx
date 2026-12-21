@@ -16,10 +16,15 @@
 
 import { DynamicForm, DynamicFormRef } from '@/components/dynamic-form';
 import { LLMFactory } from '@/constants/llm';
-import { type RefObject } from 'react';
+import { type RefObject, useMemo, useState } from 'react';
 import { AimlapiGetKeyButton } from '../aimlapi-get-key-button';
 import { DRAFT_INSTANCE_SENTINEL, DraftModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
+import {
+  SoMarkApiKeyFields,
+  SoMarkAuthMethod,
+  SoMarkSignIn,
+} from '../somark-sign-in';
 import { InstanceNameSection } from './instance-name-section';
 
 /**
@@ -47,6 +52,22 @@ export function DraftModeCard({
   draftNameError,
   verifyTransform,
 }: DraftModeCardProps) {
+  const isSoMark = providerName === LLMFactory.SoMark;
+  const [soMarkMethod, setSoMarkMethod] = useState<SoMarkAuthMethod>();
+  // SoMark shows its key and URL only once the user picks the API Key method.
+  // Hidden fields stay in the form, so their values are still saved.
+  const fields = useMemo(
+    () =>
+      isSoMark && soMarkMethod !== SoMarkAuthMethod.ApiKey
+        ? formFields.map((field) =>
+            SoMarkApiKeyFields.includes(field.name)
+              ? { ...field, hidden: true }
+              : field,
+          )
+        : formFields,
+    [formFields, isSoMark, soMarkMethod],
+  );
+
   return (
     <div className="px-5 py-3 flex flex-col gap-4 border border-border-button rounded-xl">
       <InstanceNameSection
@@ -58,10 +79,19 @@ export function DraftModeCard({
         saving={saving}
       />
 
+      {isSoMark && (
+        <SoMarkSignIn
+          providerName={providerName}
+          formRef={formRef as RefObject<DynamicFormRef>}
+          method={soMarkMethod}
+          onMethodChange={setSoMarkMethod}
+        />
+      )}
+
       <DynamicForm.Root
         key={`${providerName}-${instanceName}-true`}
         ref={formRef as RefObject<DynamicFormRef>}
-        fields={formFields}
+        fields={fields}
         onSubmit={() => undefined}
         defaultValues={formDefaultValues}
         labelClassName="font-normal"

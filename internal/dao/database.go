@@ -840,6 +840,7 @@ func autoMigrateModels() []interface{} {
 		&entity.File2Document{},
 		&entity.Chat{},
 		&entity.ChatChannel{},
+		&entity.SoMarkSession{},
 		&entity.ChatSession{},
 		&entity.ConversationMessage{},
 		&entity.Task{},
