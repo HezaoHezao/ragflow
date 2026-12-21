@@ -182,6 +182,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
+		// SoMark sends the browser back here after a sign-in.
+		apiNoAuth.GET("/somark/oauth/callback", r.providerHandler.SoMarkSignInCallback)
 
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
@@ -491,6 +493,13 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 
 			// provider pool route group
+			somark := v1.Group("/somark/oauth", ToggleModel())
+			{
+				somark.POST("/start", r.providerHandler.StartSoMarkSignIn)
+				somark.POST("/result", r.providerHandler.PollSoMarkSignIn)
+				somark.POST("/status", r.providerHandler.SoMarkAuthStatus)
+			}
+
 			provider := v1.Group("/providers", ToggleModel())
 			{
 				provider.GET("", r.providerHandler.ListProviders)

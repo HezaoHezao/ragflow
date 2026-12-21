@@ -107,13 +107,13 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 	})
 	_ = writer.WriteField("element_formats", elementFormats)
 	_ = writer.WriteField("feature_config", featureConfig)
-	if apiKey != "" {
-		_ = writer.WriteField("api_key", apiKey)
+	if key := common.SoMarkFormKey(apiKey); key != "" {
+		_ = writer.WriteField("api_key", key)
 	}
 	if err = writer.Close(); err != nil {
 		return "", fmt.Errorf("parser: SoMark finalize form: %w", err)
 	}
-	taskID, err := common.SoMarkSubmitTask(ctx, common.GetSSRFHTTPClient(), baseURL+"/parse/async", writer.FormDataContentType(), body.Bytes(), common.SoMarkSubmitRetryBudget)
+	taskID, err := common.SoMarkSubmitTask(ctx, common.GetSSRFHTTPClient(), baseURL+"/parse/async", writer.FormDataContentType(), body.Bytes(), common.SoMarkSubmitRetryBudget, apiKey)
 	if err != nil {
 		var refusal *common.SoMarkError
 		if errors.As(err, &refusal) && refusal.Message != "" {
@@ -262,14 +262,20 @@ func soMarkPollDeadlineError(taskID, lastStatus string, err error) error {
 // a nil result. Errors say whether they are transient (retry) or terminal.
 func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result map[string]any, status string, err error) {
 	form := url.Values{"task_id": {taskID}}
-	if apiKey != "" {
-		form.Set("api_key", apiKey)
+	if key := common.SoMarkFormKey(apiKey); key != "" {
+		form.Set("api_key", key)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async_check", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll request: %w", err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := common.SoMarkAuthorize(ctx, req, apiKey); err != nil {
+		if errors.Is(err, common.ErrSoMarkSignInAgain) || ctx.Err() != nil {
+			return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll: %w", err))
+		}
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll: %w", err))
+	}
 	resp, err := common.GetSSRFHTTPClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

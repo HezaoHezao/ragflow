@@ -624,6 +624,7 @@ separate required widening of `tenant_model_instance.api_key` is unchanged.
 | `knowledgebase` | Adds `pipeline_version_id varchar(32) NULL` (dataflow canvas version binding; design section 5/B4). |
 | `document` | Adds `pipeline_version_id varchar(32) NULL` (inherits the dataset pinned version at upload; design section 5). |
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
+| `somark_session` | New table created by `AutoMigrate`: one row per SoMark browser sign-in, holding its access and refresh tokens. A SoMark instance refers to it from `tenant_model_instance.api_key` as `somark-session:<id>`. |
 
 `tenant_llm`, `llm` and `llm_factories` are no longer registered in
 `autoMigrateModels()`, so fresh installs do not create them and existing tables

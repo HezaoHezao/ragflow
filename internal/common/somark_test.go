@@ -62,7 +62,7 @@ func soMarkServer(t *testing.T, replies ...soMarkReply) (url string, keys, bodie
 
 func submitSoMark(ctx context.Context, url string, budget time.Duration) (string, error) {
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	return SoMarkSubmitTask(ctx, client, url, "text/plain", []byte("payload"), budget)
+	return SoMarkSubmitTask(ctx, client, url, "text/plain", []byte("payload"), budget, "")
 }
 
 func TestSoMarkSubmitTaskRetriesWithOneIdempotencyKey(t *testing.T) {

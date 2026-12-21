@@ -1,0 +1,82 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+
+import { startSoMarkSignIn } from '@/services/somark-service';
+import { SoMarkAuthMethod, SoMarkSignIn } from '../somark-sign-in';
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
+jest.mock('@/hooks/use-llm-request', () => ({ LlmKeys: {} }));
+jest.mock('@/services/somark-service', () => ({
+  startSoMarkSignIn: jest.fn(() =>
+    Promise.resolve({ data: { code: 1, message: 'refused' } }),
+  ),
+  pollSoMarkSignIn: jest.fn(),
+}));
+jest.mock('@/components/ui/message', () => ({
+  __esModule: true,
+  default: { error: jest.fn(), success: jest.fn() },
+}));
+
+const formRef = { current: null };
+
+describe('SoMarkSignIn', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    window.open = jest.fn(() => null);
+  });
+
+  it('offers sign-in and API key side by side', () => {
+    const onMethodChange = jest.fn();
+    render(
+      <SoMarkSignIn
+        providerName="SoMark"
+        formRef={formRef}
+        onMethodChange={onMethodChange}
+      />,
+    );
+
+    expect(screen.queryByText('siteChina')).toBeNull();
+    fireEvent.click(screen.getByText('useApiKey'));
+    expect(onMethodChange).toHaveBeenCalledWith(SoMarkAuthMethod.ApiKey);
+  });
+
+  it.each([
+    ['siteChina', 'cn'],
+    ['siteGlobal', 'ai'],
+  ])('asks for the site before signing in: %s', (button, site) => {
+    render(<SoMarkSignIn providerName="SoMark" formRef={formRef} />);
+
+    fireEvent.click(screen.getByText('signIn'));
+    expect(startSoMarkSignIn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(button));
+    expect(startSoMarkSignIn).toHaveBeenCalledWith(
+      expect.objectContaining({ site }),
+    );
+  });
+});
+
+describe('SoMarkSignIn status', () => {
+  it.each([
+    [{ method: 'api_key' as const }, 'statusApiKey', 'signIn'],
+    [
+      {
+        method: 'sign_in' as const,
+        base_url: 'https://somark.cn/api/v1',
+        expires_at: 4102444800,
+      },
+      'statusSignIn',
+      'signInAgain',
+    ],
+  ])('names how the instance is authenticated: %s', (status, label, button) => {
+    render(
+      <SoMarkSignIn providerName="SoMark" formRef={formRef} status={status} />,
+    );
+
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByRole('button', { name: button })).toBeTruthy();
+  });
+});

@@ -23,6 +23,9 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
+import { LLMFactory } from '@/constants/llm';
+import { SoMarkKeys, useSoMarkAuthStatus } from '@/hooks/use-somark-request';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslate } from '@/hooks/common-hooks';
 import { ListChevronsDownUp, ListChevronsUpDown, Trash2 } from 'lucide-react';
 import {
@@ -31,11 +34,17 @@ import {
   useRef,
   useState,
   type RefObject,
+  useCallback,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { DRAFT_INSTANCE_SENTINEL, SavedModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
+import {
+  SoMarkApiKeyFields,
+  SoMarkAuthMethod,
+  SoMarkSignIn,
+} from '../somark-sign-in';
 import { InstanceSaveButton } from './instance-save-button';
 import { cn } from '@/lib/utils';
 
@@ -125,6 +134,39 @@ export function SavedModeCard({
 
   const displayName = editedInstanceName || instanceName;
 
+  const isSoMark = providerName === LLMFactory.SoMark && canManage;
+  const { data: soMarkStatus } = useSoMarkAuthStatus(
+    providerName,
+    instanceName,
+    isSoMark,
+  );
+  const [chosenMethod, setChosenMethod] = useState<SoMarkAuthMethod>();
+  // Until the user picks one, the card shows the method the instance uses.
+  const soMarkMethod =
+    chosenMethod ??
+    (soMarkStatus && soMarkStatus.method !== 'sign_in'
+      ? SoMarkAuthMethod.ApiKey
+      : SoMarkAuthMethod.SignIn);
+  const fields =
+    isSoMark && soMarkMethod !== SoMarkAuthMethod.ApiKey
+      ? formFields.map((field) =>
+          SoMarkApiKeyFields.includes(field.name)
+            ? { ...field, hidden: true }
+            : field,
+        )
+      : formFields;
+  const queryClient = useQueryClient();
+  // A save can change how the instance is authenticated: ask again after it.
+  const saveAndRefresh = useCallback(async () => {
+    await handleSave();
+    if (isSoMark) {
+      setChosenMethod(undefined);
+      await queryClient.invalidateQueries({
+        queryKey: SoMarkKeys.authStatus(providerName, instanceName),
+      });
+    }
+  }, [handleSave, isSoMark, queryClient, providerName, instanceName]);
+
   return (
     <Collapsible
       open={open}
@@ -204,20 +246,31 @@ export function SavedModeCard({
               </ConfirmDeleteDialog>
             )}
             {canManage && (
-              <InstanceSaveButton onSave={handleSave} saving={saving} />
+              <InstanceSaveButton onSave={saveAndRefresh} saving={saving} />
             )}
           </div>
         </div>
       </CollapsibleTrigger>
       <CollapsibleContent forceMount className="data-[state=closed]:hidden">
         <div className="pb-4 flex flex-col gap-4">
+          {isSoMark && (
+            <SoMarkSignIn
+              providerName={providerName}
+              instanceName={instanceName}
+              formRef={formRef as RefObject<DynamicFormRef>}
+              method={soMarkMethod}
+              onMethodChange={setChosenMethod}
+              status={soMarkStatus}
+            />
+          )}
+
           <DynamicForm.Root
             key={`${providerName}-${instanceName}-false`}
             ref={formRef as RefObject<DynamicFormRef>}
             fields={
               canManage
-                ? formFields
-                : formFields.map((field) => ({ ...field, disabled: true }))
+                ? fields
+                : fields.map((field) => ({ ...field, disabled: true }))
             }
             onSubmit={() => undefined}
             defaultValues={formDefaultValues}

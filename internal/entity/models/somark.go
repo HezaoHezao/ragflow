@@ -205,13 +205,13 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 	})
 	_ = writer.WriteField("element_formats", string(elementFormats))
 	_ = writer.WriteField("feature_config", string(featureConfig))
-	if strings.TrimSpace(apiKey) != "" {
-		_ = writer.WriteField("api_key", apiKey)
+	if key := common.SoMarkFormKey(apiKey); strings.TrimSpace(key) != "" {
+		_ = writer.WriteField("api_key", key)
 	}
 	if err = writer.Close(); err != nil {
 		return "", fmt.Errorf("SoMark finalize form: %w", err)
 	}
-	taskID, err := common.SoMarkSubmitTask(ctx, s.baseModel.httpClient, submitURL, writer.FormDataContentType(), body.Bytes(), retryBudget)
+	taskID, err := common.SoMarkSubmitTask(ctx, s.baseModel.httpClient, submitURL, writer.FormDataContentType(), body.Bytes(), retryBudget, apiKey)
 	if err != nil {
 		var refusal *common.SoMarkError
 		if errors.As(err, &refusal) {
@@ -288,14 +288,17 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 // errors (SoMark answers a business error for a task it cannot see yet).
 func (s *SoMarkModel) soMarkPollOnce(ctx context.Context, pollURL, taskID, apiKey string) (payload soMarkPollResponse, transient bool, err error) {
 	form := url.Values{"task_id": {taskID}}
-	if strings.TrimSpace(apiKey) != "" {
-		form.Set("api_key", apiKey)
+	if key := common.SoMarkFormKey(apiKey); strings.TrimSpace(key) != "" {
+		form.Set("api_key", key)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return payload, false, fmt.Errorf("SoMark poll request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err = common.SoMarkAuthorize(ctx, req, apiKey); err != nil {
+		return payload, !errors.Is(err, common.ErrSoMarkSignInAgain), fmt.Errorf("SoMark poll: %w", err)
+	}
 	resp, err := s.baseModel.httpClient.Do(req)
 	if err != nil {
 		return payload, true, fmt.Errorf("SoMark poll: %w", err)

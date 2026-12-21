@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
@@ -105,7 +106,7 @@ func SoMarkHint(status, code int, reason string) string {
 	case "multiple_credentials":
 		return "a request can carry only one credential"
 	case "invalid_token":
-		return "the credential was rejected; check the SoMark API key"
+		return "the credential was rejected; check the SoMark API key, or sign in to SoMark again"
 	}
 	switch code {
 	case 1101:
@@ -167,7 +168,9 @@ func NewSoMarkError(status int, body []byte) *SoMarkError {
 // limits, HTTP 429/5xx and transport failures are retried until budget runs
 // out; a zero budget sends it once. Every attempt carries the same
 // Idempotency-Key, so a retry never creates a second task or charges twice.
-func SoMarkSubmitTask(ctx context.Context, client *http.Client, submitURL, contentType string, body []byte, budget time.Duration) (string, error) {
+// credential is the instance's API key or sign-in session; an API key must
+// already be in body.
+func SoMarkSubmitTask(ctx context.Context, client *http.Client, submitURL, contentType string, body []byte, budget time.Duration, credential string) (string, error) {
 	// The client refuses a blocked address on every attempt: find out once.
 	if _, _, err := AssertURLSafe(submitURL); err != nil {
 		return "", err
@@ -183,7 +186,7 @@ func SoMarkSubmitTask(ctx context.Context, client *http.Client, submitURL, conte
 	delay := SoMarkRetryDelay
 	failures := 0
 	for attempt := 1; ; attempt++ {
-		taskID, retry, err := soMarkSubmitOnce(ctx, client, submitURL, contentType, key, body)
+		taskID, retry, err := soMarkSubmitOnce(ctx, client, submitURL, contentType, key, credential, body)
 		if err == nil {
 			return taskID, nil
 		}
@@ -218,13 +221,19 @@ const (
 	soMarkRetryRateLimit
 )
 
-func soMarkSubmitOnce(ctx context.Context, client *http.Client, submitURL, contentType, key string, body []byte) (string, soMarkRetry, error) {
+func soMarkSubmitOnce(ctx context.Context, client *http.Client, submitURL, contentType, key, credential string, body []byte) (string, soMarkRetry, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, bytes.NewReader(body))
 	if err != nil {
 		return "", soMarkNoRetry, err
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Idempotency-Key", key)
+	if err := SoMarkAuthorize(ctx, req, credential); err != nil {
+		if errors.Is(err, ErrSoMarkSignInAgain) {
+			return "", soMarkNoRetry, err
+		}
+		return "", soMarkRetryFailure, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", soMarkRetryFailure, err
