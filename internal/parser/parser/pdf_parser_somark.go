@@ -113,37 +113,15 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 	if err = writer.Close(); err != nil {
 		return "", fmt.Errorf("parser: SoMark finalize form: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async", &body)
+	taskID, err := common.SoMarkSubmitTask(ctx, common.GetSSRFHTTPClient(), baseURL+"/parse/async", writer.FormDataContentType(), body.Bytes(), common.SoMarkSubmitRetryBudget)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := common.GetSSRFHTTPClient().Do(req)
-	if err != nil {
+		var refusal *common.SoMarkError
+		if errors.As(err, &refusal) && refusal.Message != "" {
+			return "", fmt.Errorf("parser: SoMark submit: %w (message=%s)", err, refusal.Message)
+		}
 		return "", fmt.Errorf("parser: SoMark submit: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("parser: SoMark read submit: %w", err)
-	}
-	var payload struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			TaskID string `json:"task_id"`
-		} `json:"data"`
-	}
-	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("parser: SoMark decode submit: %w", err)
-	}
-	if payload.Code != 0 {
-		return "", fmt.Errorf("parser: SoMark submit business error code=%d message=%s", payload.Code, payload.Message)
-	}
-	if payload.Data.TaskID == "" {
-		return "", fmt.Errorf("parser: SoMark submit returned no task_id")
-	}
-	return payload.Data.TaskID, nil
+	return taskID, nil
 }
 
 // soMarkPollTimeout reads the poll budget. An unset or malformed
@@ -326,7 +304,11 @@ func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result
 		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark decode poll: %w", err))
 	}
 	if payload.Code != 0 {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll business error code=%d message=%s", payload.Code, payload.Message))
+		text := fmt.Sprintf("parser: SoMark poll business error code=%d message=%s", payload.Code, payload.Message)
+		if hint := common.SoMarkHint(resp.StatusCode, payload.Code, ""); hint != "" {
+			text += " (" + hint + ")"
+		}
+		return nil, "", soMarkTransientError(errors.New(text))
 	}
 	status, _ = payload.Data["status"].(string)
 	switch classifySoMarkStatus(status) {

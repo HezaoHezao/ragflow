@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/signintech/gopdf"
+
+	"ragflow/internal/common"
 )
 
 // withSoMarkPollInterval shortens the poll interval for the duration of a test
@@ -143,6 +145,34 @@ func TestSoMarkSubmitMultipartShape(t *testing.T) {
 	}
 	if got := form.Value["api_key"][0]; got != "key" {
 		t.Fatalf("api_key = %q, want key", got)
+	}
+}
+
+func TestSoMarkSubmitRetriesAndKeepsServerMessage(t *testing.T) {
+	withSSRFBypass(t)
+	previous := common.SoMarkRetryDelay
+	common.SoMarkRetryDelay = time.Millisecond
+	t.Cleanup(func() { common.SoMarkRetryDelay = previous })
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			_, _ = w.Write([]byte(`{"code":1124,"message":"busy"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":1108,"message":"页数余额不足"}`))
+	}))
+	defer server.Close()
+
+	_, err := soMarkSubmit(t.Context(), server.URL, "sample.pdf", []byte("%PDF"), NewPDFParser(), "key")
+	if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Fatalf("Idempotency-Keys = %q, want one key sent twice", keys)
+	}
+	for _, want := range []string{"parser: SoMark submit:", "code=1108", "top up", "message=页数余额不足"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want %q in it", err, want)
+		}
 	}
 }
 

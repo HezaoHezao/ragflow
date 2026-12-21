@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSoMarkVerifyOCRConnectionStopsAfterTaskAccepted(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSoMarkVerifyOCRConnectionReturnsSubmitError(t *testing.T) {
 	)
 	apiKey := "bad-key"
 	err := driver.VerifyOCRConnection(t.Context(), &APIConfig{ApiKey: &apiKey})
-	if err == nil || err.Error() != "API request rejected (provider error code=1107)" {
+	if err == nil || err.Error() != "API request rejected (provider error code=1107): invalid or missing API key; check the SoMark API key" {
 		t.Fatalf("VerifyOCRConnection error = %v, want normalized provider error", err)
 	}
 	if strings.Contains(err.Error(), "无效的API密钥") {
@@ -173,5 +174,78 @@ func TestSoMarkPollFailureReturnsTaskErrorDetails(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "查询成功") {
 		t.Fatalf("OCRFile error = %q, must not report generic query success as task failure reason", err)
+	}
+}
+
+// soMarkPollDriver accepts one submission, then answers polls with replies in
+// order, repeating the last. A reply with status 0 drops the connection.
+func soMarkPollDriver(t *testing.T, replies ...soMarkPollReply) (driver *SoMarkModel, submits, polls *int) {
+	t.Helper()
+	withSSRFBypass(t)
+	previous := soMarkDriverPollInterval
+	soMarkDriverPollInterval = time.Millisecond
+	t.Cleanup(func() { soMarkDriverPollInterval = previous })
+
+	submits, polls = new(int), new(int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/api/v1/parse/async" {
+			*submits++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"task-poll"}}`))
+			return
+		}
+		reply := replies[min(*polls, len(replies)-1)]
+		*polls++
+		if reply.status == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(reply.status)
+		_, _ = w.Write([]byte(reply.body))
+	}))
+	t.Cleanup(server.Close)
+	driver = NewSoMarkModel(
+		map[string]string{"default": server.URL + "/api/v1"},
+		URLSuffix{OCR: "parse/async", Tasks: "parse/async_check"},
+	)
+	return driver, submits, polls
+}
+
+type soMarkPollReply struct {
+	status int
+	body   string
+}
+
+func TestSoMarkPollRetries(t *testing.T) {
+	done := soMarkPollReply{200, `{"code":0,"data":{"status":"SUCCESS","result":{"outputs":{"json":{"pages":[{"blocks":[{"type":"text","content":"parsed"}]}]}}}}}`}
+	running := soMarkPollReply{200, `{"code":0,"data":{"status":"PROCESSING"}}`}
+	dropped := soMarkPollReply{0, ""}
+	unavailable := soMarkPollReply{503, `{}`}
+	for _, tc := range []struct {
+		name    string
+		replies []soMarkPollReply
+		polls   int
+		wantErr string
+	}{
+		{"transient failures", []soMarkPollReply{dropped, unavailable, {429, `{}`}, {200, `<html>`}, done}, 5, ""},
+		{"a task not visible yet", []soMarkPollReply{{200, `{"code":1133}`}, done}, 2, ""},
+		{"progress resets the count", []soMarkPollReply{unavailable, unavailable, unavailable, unavailable, running, unavailable, unavailable, unavailable, unavailable, done}, 10, ""},
+		{"a broken endpoint", []soMarkPollReply{unavailable}, maxSoMarkDriverPollFailures, "after 5 consecutive failures"},
+		{"a rejected credential", []soMarkPollReply{{401, `{"code":1107,"data":{"reason":"invalid_token"}}`}}, 1, "reason=invalid_token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, submits, polls := soMarkPollDriver(t, tc.replies...)
+			apiKey, modelName := "somark-test-key", "SoMark-model"
+			response, err := driver.OCRFile(t.Context(), &modelName, []byte("%PDF-1.4"), nil, &APIConfig{ApiKey: &apiKey}, nil, nil)
+			if tc.wantErr == "" {
+				if err != nil || response.Text == nil || *response.Text != "parsed" {
+					t.Fatalf("response, err = %#v, %v", response, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want %q in it", err, tc.wantErr)
+			}
+			if *submits != 1 || *polls != tc.polls {
+				t.Fatalf("submits/polls = %d/%d, want 1/%d", *submits, *polls, tc.polls)
+			}
+		})
 	}
 }
