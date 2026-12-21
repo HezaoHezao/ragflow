@@ -2,6 +2,8 @@ package models
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"image/png"
 	"io"
 	"net/http"
@@ -9,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 func TestSoMarkVerifyOCRConnectionStopsAfterTaskAccepted(t *testing.T) {
@@ -247,5 +251,104 @@ func TestSoMarkPollRetries(t *testing.T) {
 				t.Fatalf("submits/polls = %d/%d, want 1/%d", *submits, *polls, tc.polls)
 			}
 		})
+	}
+}
+
+func soMarkUsageDriver(t *testing.T, handler http.HandlerFunc) *SoMarkModel {
+	t.Helper()
+	withSSRFBypass(t)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return NewSoMarkModel(
+		map[string]string{"default": server.URL + "/api/v1"},
+		URLSuffix{OCR: "parse/async", Tasks: "parse/async_check", Balance: "usage"},
+	)
+}
+
+func TestSoMarkBalanceReadsUsedPages(t *testing.T) {
+	for name, tc := range map[string]struct {
+		usage string
+		want  string
+	}{
+		"documented names": {
+			usage: `{"consumed_total_pages":57,"projects":[{"project_id":"prj_60","project_name":"contracts","consumed_pages":50},{"project_id":null,"project_name":null,"consumed_pages":7}]}`,
+			want:  `{"projects":[{"project_id":"prj_60","project_name":"contracts","total_pages":50},{"project_id":null,"project_name":null,"total_pages":7}],"total_pages":57}`,
+		},
+		"older server": {
+			usage: `{"total_pages":9,"projects":[{"project_id":"prj_1","project_name":"a","total_pages":9}]}`,
+			want:  `{"projects":[{"project_id":"prj_1","project_name":"a","total_pages":9}],"total_pages":9}`,
+		},
+		"a documented zero wins": {
+			usage: `{"consumed_total_pages":0,"total_pages":99,"projects":[]}`,
+			want:  `{"projects":[],"total_pages":0}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			driver := soMarkUsageDriver(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/usage" {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				if got := r.PostFormValue("api_key"); got != "sk-test" {
+					t.Errorf("api_key = %q", got)
+				}
+				if got := r.Header.Get("Authorization"); got != "" {
+					t.Errorf("Authorization = %q, want none with an API key", got)
+				}
+				_, _ = w.Write([]byte(`{"code":0,"data":{"remaining_paid_pages":1200,"remaining_free_pages_today":8,"remaining_free_pages_this_month":180,"daily_free_limit":300,"usage":` + tc.usage + `}}`))
+			})
+			apiKey := "sk-test"
+			got, err := driver.Balance(t.Context(), &APIConfig{ApiKey: &apiKey})
+			if err != nil {
+				t.Fatalf("Balance: %v", err)
+			}
+			if got["balance"] != int64(1200) || got["currency"] != "pages" || got["remaining_free_pages_today"] != int64(8) || got["daily_free_limit"] != int64(300) {
+				t.Errorf("Balance = %v", got)
+			}
+			if _, ok := got["monthly_free_limit"]; ok {
+				t.Error("monthly_free_limit set although SoMark did not send it")
+			}
+			usage, _ := json.Marshal(got["usage"])
+			if string(usage) != tc.want {
+				t.Errorf("usage = %s, want %s", usage, tc.want)
+			}
+		})
+	}
+}
+
+func TestSoMarkBalanceSendsSignInAsBearer(t *testing.T) {
+	previous := common.SoMarkSessionToken
+	t.Cleanup(func() { common.SoMarkSessionToken = previous })
+	common.SoMarkSessionToken = func(context.Context, string, string) (string, error) { return "token-1", nil }
+
+	driver := soMarkUsageDriver(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer token-1" {
+			t.Errorf("Authorization = %q", got)
+		}
+		if r.PostFormValue("api_key") != "" {
+			t.Error("api_key sent together with a sign-in")
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"remaining_paid_pages":1}}`))
+	})
+	credential := common.SoMarkSessionPrefix + "session-1"
+	got, err := driver.Balance(t.Context(), &APIConfig{ApiKey: &credential})
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	if _, ok := got["usage"]; ok {
+		t.Error("usage set although SoMark sent none")
+	}
+}
+
+func TestSoMarkBalanceErrors(t *testing.T) {
+	driver := soMarkUsageDriver(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"code":1107,"message":"无效的API密钥","data":"无效"}`))
+	})
+	apiKey := "bad-key"
+	if _, err := driver.Balance(t.Context(), &APIConfig{ApiKey: &apiKey}); err == nil || !strings.Contains(err.Error(), "invalid or missing API key") {
+		t.Errorf("rejected key: %v", err)
+	}
+	empty := ""
+	if _, err := driver.Balance(t.Context(), &APIConfig{ApiKey: &empty}); err == nil || !strings.Contains(err.Error(), "needs an API key or a sign-in") {
+		t.Errorf("no credential: %v", err)
 	}
 }

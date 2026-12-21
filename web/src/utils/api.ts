@@ -176,6 +176,8 @@ const apiEndpoints = {
   somarkSignInStart: () => `${restAPIv1}/somark/oauth/start`,
   somarkSignInResult: () => `${restAPIv1}/somark/oauth/result`,
   somarkAuthStatus: () => `${restAPIv1}/somark/oauth/status`,
+  somarkUsage: (providerName: string, instanceName: string) =>
+    `${restAPIv1}/providers/${encodeURIComponent(providerName)}/instances/${encodeURIComponent(instanceName)}/balance`,
 
   // chat channel
   chatChannelSet: `${restAPIv1}/chat-channels`,

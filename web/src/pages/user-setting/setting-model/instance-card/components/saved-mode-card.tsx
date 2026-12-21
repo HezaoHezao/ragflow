@@ -45,6 +45,7 @@ import {
   SoMarkAuthMethod,
   SoMarkSignIn,
 } from '../somark-sign-in';
+import { SoMarkUsageQuery } from '../somark-usage';
 import { InstanceSaveButton } from './instance-save-button';
 import { cn } from '@/lib/utils';
 
@@ -261,6 +262,12 @@ export function SavedModeCard({
               method={soMarkMethod}
               onMethodChange={setChosenMethod}
               status={soMarkStatus}
+            />
+          )}
+          {isSoMark && soMarkStatus && soMarkStatus.method !== 'none' && (
+            <SoMarkUsageQuery
+              providerName={providerName}
+              instanceName={instanceName}
             />
           )}
 
