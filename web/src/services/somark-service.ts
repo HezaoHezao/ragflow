@@ -31,3 +31,6 @@ export const fetchSoMarkAuthStatus = (payload: {
   provider_name: string;
   instance_name: string;
 }) => request.post(api.somarkAuthStatus(), { data: payload });
+
+export const fetchSoMarkUsage = (providerName: string, instanceName: string) =>
+  request.get(api.somarkUsage(providerName, instanceName));

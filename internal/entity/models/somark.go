@@ -462,8 +462,127 @@ func (s *SoMarkModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	return nil, fmt.Errorf("%s: no such method: ListModels", s.Name())
 }
 
+// soMarkUsageResponse is the answer of POST {base}/usage. The page counts of
+// the usage block are consumed_*; servers before 2026-12-10 sent total_pages.
+type soMarkUsageResponse struct {
+	Code int `json:"code"`
+	Data struct {
+		RemainingPaidPages          int64  `json:"remaining_paid_pages"`
+		RemainingFreePagesToday     int64  `json:"remaining_free_pages_today"`
+		RemainingFreePagesThisMonth int64  `json:"remaining_free_pages_this_month"`
+		DailyFreeLimit              *int64 `json:"daily_free_limit"`
+		MonthlyFreeLimit            *int64 `json:"monthly_free_limit"`
+		DashboardURL                string `json:"dashboard_url"`
+		Usage                       *struct {
+			ConsumedTotalPages *int64 `json:"consumed_total_pages"`
+			TotalPages         int64  `json:"total_pages"`
+			Projects           []struct {
+				ProjectID     *string `json:"project_id"`
+				ProjectName   *string `json:"project_name"`
+				ConsumedPages *int64  `json:"consumed_pages"`
+				TotalPages    int64   `json:"total_pages"`
+			} `json:"projects"`
+		} `json:"usage"`
+	} `json:"data"`
+}
+
+// soMarkUsedPages prefers the documented count over the one older servers sent.
+func soMarkUsedPages(consumed *int64, legacy int64) int64 {
+	if consumed != nil {
+		return *consumed
+	}
+	return legacy
+}
+
+// Balance asks SoMark for the remaining pages of the account and the pages each
+// project has used. It consumes no pages. "balance" and "currency" match the
+// other drivers; the rest is what SoMark adds to them.
 func (s *SoMarkModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
-	return nil, fmt.Errorf("%s: no such method: Balance", s.Name())
+	if err := s.baseModel.APIConfigCheck(apiConfig); err != nil {
+		return nil, err
+	}
+	credential := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		credential = strings.TrimSpace(*apiConfig.ApiKey)
+	}
+	// A self-hosted deployment parses without a key, but usage belongs to an account.
+	if credential == "" {
+		return nil, errors.New("SoMark usage needs an API key or a sign-in")
+	}
+	usageURL, err := s.baseModel.EndpointURL(apiConfig, s.baseModel.URLSuffix.Balance)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	defer cancel()
+
+	form := url.Values{}
+	if key := common.SoMarkFormKey(credential); key != "" {
+		form.Set("api_key", key)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, usageURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("SoMark usage request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err = common.SoMarkAuthorize(ctx, req, credential); err != nil {
+		return nil, fmt.Errorf("SoMark usage: %w", err)
+	}
+	resp, err := s.baseModel.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("SoMark usage: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("SoMark read usage: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("SoMark usage: %w", common.NewSoMarkError(resp.StatusCode, raw))
+	}
+	// A refusal carries text where a success carries the data object, so the code is read first.
+	if refusal := common.NewSoMarkError(resp.StatusCode, raw); refusal.Code != 0 {
+		return nil, fmt.Errorf("SoMark usage: %w", refusal)
+	}
+	var parsed soMarkUsageResponse
+	if err = json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("SoMark decode usage: %w", err)
+	}
+
+	data := parsed.Data
+	result := map[string]interface{}{
+		"balance":                         data.RemainingPaidPages,
+		"currency":                        "pages",
+		"remaining_paid_pages":            data.RemainingPaidPages,
+		"remaining_free_pages_today":      data.RemainingFreePagesToday,
+		"remaining_free_pages_this_month": data.RemainingFreePagesThisMonth,
+	}
+	if data.DailyFreeLimit != nil {
+		result["daily_free_limit"] = *data.DailyFreeLimit
+	}
+	if data.MonthlyFreeLimit != nil {
+		result["monthly_free_limit"] = *data.MonthlyFreeLimit
+	}
+	if data.DashboardURL != "" {
+		result["dashboard_url"] = data.DashboardURL
+	}
+	if data.Usage != nil {
+		projects := make([]map[string]interface{}, 0, len(data.Usage.Projects))
+		for _, project := range data.Usage.Projects {
+			// Pages of deleted projects come as one entry without an id or a name.
+			projects = append(projects, map[string]interface{}{
+				"project_id":   project.ProjectID,
+				"project_name": project.ProjectName,
+				"total_pages":  soMarkUsedPages(project.ConsumedPages, project.TotalPages),
+			})
+		}
+		result["usage"] = map[string]interface{}{
+			"total_pages": soMarkUsedPages(data.Usage.ConsumedTotalPages, data.Usage.TotalPages),
+			"projects":    projects,
+		}
+	}
+	return result, nil
 }
 
 func (s *SoMarkModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
