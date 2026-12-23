@@ -194,7 +194,7 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 		"table":   "html",
 		"cs":      "image",
 	})
-	featureConfig, _ := json.Marshal(map[string]any{
+	features := map[string]any{
 		"enable_text_cross_page":         false,
 		"enable_table_cross_page":        false,
 		"enable_title_level_recognition": true,
@@ -202,7 +202,9 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 		"enable_table_image":             true,
 		"enable_image_understanding":     true,
 		"keep_header_footer":             false,
-	})
+	}
+	common.SoMarkSetPageRotate(features, submitURL, false)
+	featureConfig, _ := json.Marshal(features)
 	_ = writer.WriteField("element_formats", string(elementFormats))
 	_ = writer.WriteField("feature_config", string(featureConfig))
 	if key := common.SoMarkFormKey(apiKey); strings.TrimSpace(key) != "" {

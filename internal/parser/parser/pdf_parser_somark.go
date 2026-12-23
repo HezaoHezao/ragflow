@@ -96,7 +96,11 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		"table":   parser.envOrDefault(common.EnvSOMarkTableFormat, parser.SoMarkTableFormat, "html"),
 		"cs":      parser.envOrDefault(common.EnvSOMarkCSFormat, parser.SoMarkCSFormat, "image"),
 	})
-	featureConfig := utility.MustJSON(map[string]any{
+	// enable_word_tracing (a box per character) is left out on purpose: ingestion
+	// keeps one box per block, in ExternalRegion and in the chunk positions, and
+	// the document view highlights whole blocks. The character boxes would only
+	// make the result several times larger to download and then be dropped.
+	features := map[string]any{
 		"enable_text_cross_page":         parser.envOrBool(common.EnvSOMarkEnableTextCrossPage, parser.SoMarkEnableTextCrossPage),
 		"enable_table_cross_page":        parser.envOrBool(common.EnvSOMarkEnableTableCrossPage, parser.SoMarkEnableTableCrossPage),
 		"enable_title_level_recognition": parser.envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, parser.SoMarkEnableTitleLevelRecognition),
@@ -104,7 +108,9 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		"enable_table_image":             parser.envOrBool(common.EnvSOMarkEnableTableImage, parser.SoMarkEnableTableImage),
 		"enable_image_understanding":     parser.envOrBool(common.EnvSOMarkEnableImageUnderstanding, parser.SoMarkEnableImageUnderstanding),
 		"keep_header_footer":             parser.envOrBool(common.EnvSOMarkKeepHeaderFooter, parser.SoMarkKeepHeaderFooter),
-	})
+	}
+	common.SoMarkSetPageRotate(features, baseURL, parser.envOrBool(common.EnvSOMarkEnablePageRotate, parser.SoMarkEnablePageRotate))
+	featureConfig := utility.MustJSON(features)
 	_ = writer.WriteField("element_formats", elementFormats)
 	_ = writer.WriteField("feature_config", featureConfig)
 	if key := common.SoMarkFormKey(apiKey); key != "" {
@@ -376,6 +382,7 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 			continue
 		}
 		pageNumber := soMarkPageNumber(page, pageIndex)
+		turned := soMarkPageTurned(page)
 		var pageBlocks []ExternalBlock
 		rawBlocks, _ := page["blocks"].([]any)
 		for _, blockRaw := range rawBlocks {
@@ -389,6 +396,9 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 				continue
 			}
 			block.Page = pageNumber
+			// The boxes of a turned page are in the space of the original page, where
+			// sorting from top to bottom would scramble the text.
+			block.PreserveOrder = turned
 			if box, ok := soMarkBox(raw); ok {
 				block.Regions = []ExternalRegion{{Page: pageNumber, Box: box}}
 			}
@@ -414,6 +424,14 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 		}
 	}
 	return items, pageCount, append(state.warnings(), warnings...)
+}
+
+// soMarkPageTurned reports whether SoMark turned the page upright before
+// reading it. The orientation is only there when page rotation was requested.
+func soMarkPageTurned(page map[string]any) bool {
+	orientation, _ := page["orientation"].(map[string]any)
+	degrees, ok := numericAny(orientation["correction_degrees"])
+	return ok && degrees != 0
 }
 
 // soMarkPageNumber returns the 1-based number of a page entry. SoMark pages

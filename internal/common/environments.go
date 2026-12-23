@@ -308,6 +308,7 @@ const (
 	EnvSOMarkEnableTableImage            = "SOMARK_ENABLE_TABLE_IMAGE"
 	EnvSOMarkEnableImageUnderstanding    = "SOMARK_ENABLE_IMAGE_UNDERSTANDING"
 	EnvSOMarkKeepHeaderFooter            = "SOMARK_KEEP_HEADER_FOOTER"
+	EnvSOMarkEnablePageRotate            = "SOMARK_ENABLE_PAGE_ROTATE"
 	EnvSOMarkPollTimeout                 = "SOMARK_POLL_TIMEOUT"
 	EnvSOMarkClientID                    = "SOMARK_CLIENT_ID"
 	EnvSOMarkAuthOrigin                  = "SOMARK_AUTH_ORIGIN"

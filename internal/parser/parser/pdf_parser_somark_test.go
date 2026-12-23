@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -172,6 +173,80 @@ func TestSoMarkSubmitRetriesAndKeepsServerMessage(t *testing.T) {
 	for _, want := range []string{"parser: SoMark submit:", "code=1108", "top up", "message=页数余额不足"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v, want %q in it", err, want)
+		}
+	}
+}
+
+// TestSoMarkSubmitPageRotate covers the switch per kind of address, and that the
+// character boxes, which ingestion cannot keep, are never requested.
+func TestSoMarkSubmitPageRotate(t *testing.T) {
+	withSSRFBypass(t)
+	var features map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		features = nil
+		if err := json.Unmarshal([]byte(r.FormValue("feature_config")), &features); err != nil {
+			t.Errorf("feature_config: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"task-4"}}`))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, env  string
+		hosted, on bool
+		want       any
+	}{
+		{name: "hosted off", hosted: true, want: false},
+		{name: "hosted on", hosted: true, on: true, want: true},
+		{name: "private off", want: nil},
+		{name: "private on", on: true, want: true},
+		{name: "private on by environment", env: "true", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvSOMarkEnablePageRotate, tc.env)
+			if tc.hosted {
+				t.Setenv(common.EnvSOMarkAuthOrigin, server.URL)
+				t.Setenv(common.EnvSOMarkAPIBaseURL, server.URL)
+			}
+			p := NewPDFParser()
+			p.ConfigureFromSetup(map[string]any{"somark_enable_page_rotate": tc.on})
+			if _, err := soMarkSubmit(t.Context(), server.URL, "sample.pdf", []byte("%PDF"), p, "key"); err != nil {
+				t.Fatal(err)
+			}
+			if got := features["enable_page_rotate"]; got != tc.want {
+				t.Fatalf("enable_page_rotate = %v, want %v", got, tc.want)
+			}
+			if _, ok := features["enable_word_tracing"]; ok {
+				t.Fatal("word tracing was requested")
+			}
+		})
+	}
+}
+
+// TestSoMarkItemsKeepOrderOfTurnedPages keeps the reading order of a page that
+// was turned upright: its boxes run in another direction than its text.
+func TestSoMarkItemsKeepOrderOfTurnedPages(t *testing.T) {
+	page := func(num int, orientation any) map[string]any {
+		return map[string]any{"page_num": num, "page_size": map[string]any{"w": 100, "h": 100}, "orientation": orientation, "blocks": []any{
+			map[string]any{"type": "text", "content": "first", "bbox": []any{10, 60, 20, 90}},
+			map[string]any{"type": "text", "content": "second", "bbox": []any{30, 10, 40, 40}},
+		}}
+	}
+	result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+		page(0, nil),
+		page(1, map[string]any{"correction_degrees": 0.0}),
+		page(2, map[string]any{"correction_degrees": 90.0}),
+	}}}}
+	items, _, _ := soMarkItems(t.Context(), result, false, [][2]float64{{100, 100}, {100, 100}, {100, 100}})
+	if len(items) != 6 {
+		t.Fatalf("items = %d, want 6", len(items))
+	}
+	for i, item := range items {
+		if kept, turned := item["_preserve_order"] == true, i >= 4; kept != turned {
+			t.Errorf("item %d keeps its order = %v, want %v", i, kept, turned)
+		}
+		if item["positions"] == nil {
+			t.Errorf("item %d lost its position", i)
 		}
 	}
 }

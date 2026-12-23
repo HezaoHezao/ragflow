@@ -100,7 +100,8 @@ type SoMarkSite struct {
 	APIBase    string
 }
 
-// SoMarkSiteFor returns the site "cn" or "ai". SOMARK_AUTH_ORIGIN together with
+// SoMarkSiteFor returns the site "cn" (somark.cn, mainland China) or "global"
+// (somark.ai, outside mainland China; "ai" means the same). SOMARK_AUTH_ORIGIN together with
 // SOMARK_API_BASE_URL points both at a test deployment.
 func SoMarkSiteFor(name string) (SoMarkSite, error) {
 	origin := strings.TrimRight(strings.TrimSpace(GetEnv(EnvSOMarkAuthOrigin)), "/")
@@ -111,10 +112,25 @@ func SoMarkSiteFor(name string) (SoMarkSite, error) {
 	switch name {
 	case "", "cn":
 		return SoMarkSite{AuthOrigin: "https://somark.cn", APIBase: "https://somark.cn/api/v1"}, nil
-	case "ai":
+	case "global", "ai":
 		return SoMarkSite{AuthOrigin: "https://somark.ai", APIBase: "https://somark.ai/api/v1"}, nil
 	}
 	return SoMarkSite{}, fmt.Errorf("unknown SoMark site %q", name)
+}
+
+// SoMarkSetPageRotate adds the page rotation switch to a feature_config. SoMark's
+// own service gets it even when off, as it may rotate by default. A private
+// deployment may be too old to know the switch, so it only gets one that is on.
+func SoMarkSetPageRotate(features map[string]any, address string, on bool) {
+	hosted := false
+	for _, name := range []string{"cn", "global"} {
+		if site, err := SoMarkSiteFor(name); err == nil && SoMarkSameOrigin(address, site.APIBase) {
+			hosted = true
+		}
+	}
+	if on || hosted {
+		features["enable_page_rotate"] = on
+	}
 }
 
 // SoMarkClientID is the client this server signs in as.

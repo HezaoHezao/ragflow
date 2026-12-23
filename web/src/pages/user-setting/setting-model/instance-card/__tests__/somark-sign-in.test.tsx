@@ -46,7 +46,7 @@ describe('SoMarkSignIn', () => {
 
   it.each([
     ['siteChina', 'cn'],
-    ['siteGlobal', 'ai'],
+    ['siteGlobal', 'global'],
   ])('asks for the site before signing in: %s', (button, site) => {
     render(<SoMarkSignIn providerName="SoMark" formRef={formRef} />);
 

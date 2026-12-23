@@ -34,7 +34,7 @@ export enum SoMarkAuthMethod {
 
 enum SoMarkSite {
   China = 'cn',
-  Global = 'ai',
+  Global = 'global',
 }
 
 /** The fields that only the API Key method shows. */
