@@ -213,6 +213,7 @@ type PDFParser struct {
 	SoMarkEnableTableImage            bool
 	SoMarkEnableImageUnderstanding    bool
 	SoMarkKeepHeaderFooter            bool
+	SoMarkEnablePageRotate            bool
 	TCADPAPIServer                    string
 	TCADPAPIKey                       string
 	TCADPTableResultType              string
@@ -359,6 +360,9 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	}
 	if v, ok := setup["somark_keep_header_footer"].(bool); ok {
 		p.SoMarkKeepHeaderFooter = v
+	}
+	if v, ok := setup["somark_enable_page_rotate"].(bool); ok {
+		p.SoMarkEnablePageRotate = v
 	}
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v

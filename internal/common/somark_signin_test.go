@@ -55,6 +55,21 @@ type soMarkAuthReply struct {
 	body   string
 }
 
+func TestSoMarkSiteFor(t *testing.T) {
+	t.Setenv(EnvSOMarkAuthOrigin, "")
+	t.Setenv(EnvSOMarkAPIBaseURL, "")
+	for name, want := range map[string]string{
+		"": "https://somark.cn", "cn": "https://somark.cn", "global": "https://somark.ai", "ai": "https://somark.ai",
+	} {
+		if site, err := SoMarkSiteFor(name); err != nil || site.AuthOrigin != want || site.APIBase != want+"/api/v1" {
+			t.Errorf("SoMarkSiteFor(%q) = %+v, %v, want %s", name, site, err, want)
+		}
+	}
+	if _, err := SoMarkSiteFor("us"); err == nil {
+		t.Error("SoMarkSiteFor(us) must fail")
+	}
+}
+
 func TestSoMarkCallbackURL(t *testing.T) {
 	for origin, want := range map[string]string{
 		"https://rag.example.com": "https://rag.example.com/api/v1/somark/oauth/callback",
