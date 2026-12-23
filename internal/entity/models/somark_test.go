@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,5 +352,119 @@ func TestSoMarkBalanceErrors(t *testing.T) {
 	empty := ""
 	if _, err := driver.Balance(t.Context(), &APIConfig{ApiKey: &empty}); err == nil || !strings.Contains(err.Error(), "needs an API key or a sign-in") {
 		t.Errorf("no credential: %v", err)
+	}
+}
+
+// soMarkTestPDF is a small PDF whose page tree holds count pages.
+func soMarkTestPDF(count int) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	var offsets []int
+	object := func(body string) {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", len(offsets), body)
+	}
+	kids := make([]string, count)
+	for i := range kids {
+		kids[i] = fmt.Sprintf("%d 0 R", i+3)
+	}
+	object("<< /Type /Catalog /Pages 2 0 R >>")
+	object(fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), count))
+	for range kids {
+		object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+	}
+	start := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, start)
+	return buf.Bytes()
+}
+
+func TestSoMarkCheckOXR(t *testing.T) {
+	padded := func(head string, size int) []byte {
+		return append([]byte(head), make([]byte, size-len(head))...)
+	}
+	for name, tc := range map[string]struct {
+		content []byte
+		want    string
+	}{
+		"20 pages":     {soMarkTestPDF(20), ""},
+		"21 pages":     {soMarkTestPDF(21), "this PDF has 21"},
+		"unread pages": {[]byte("%PDF-1.4\nbroken"), "could not be read"},
+		"10 MB":        {padded("\x89PNG", 10<<20), ""},
+		"over 10 MB":   {padded("\x89PNG", 10<<20+1), "up to 10 MB"},
+		"JPG":          {[]byte("\xff\xd8\xff\xe0"), ""},
+		"BMP":          {[]byte("BM1234"), ""},
+		"TIFF":         {[]byte("II*\x00"), ""},
+		"WebP":         {[]byte("RIFF1234WEBPVP8 "), ""},
+		"GIF":          {[]byte("GIF89a"), "takes PDF, PNG"},
+		"Word":         {[]byte("PK\x03\x04"), "takes PDF, PNG"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := SoMarkCheckOXR(t.Context(), tc.content)
+			if tc.want == "" && err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not uploaded")) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSoMarkOXR covers the driver at the OXR Free API's address: no credential
+// is sent, a file over the limits is not sent at all, and there is no usage.
+func TestSoMarkOXR(t *testing.T) {
+	withSSRFBypass(t)
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if key := r.FormValue("api_key"); key != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("%s got a credential", r.URL.Path)
+		}
+		if r.URL.Path == "/api/v1/parse/async" {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"task-oxr"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"status":"SUCCESS","result":{"outputs":{"json":{"pages":[{"blocks":[{"type":"text","content":"parsed"}]}]}}}}}`))
+	}))
+	t.Cleanup(server.Close)
+	previous := common.SoMarkOXRBaseURL
+	common.SoMarkOXRBaseURL = server.URL + "/api/v1"
+	t.Cleanup(func() { common.SoMarkOXRBaseURL = previous })
+
+	driver := NewSoMarkModel(
+		map[string]string{"default": "https://somark.cn/api/v1"},
+		URLSuffix{OCR: "parse/async", Tasks: "parse/async_check", Balance: "usage"},
+	)
+	for _, credential := range []string{"sk-test", common.SoMarkSessionPrefix + "session-1", ""} {
+		paths = nil
+		baseURL := server.URL + "/api/v1/"
+		config := &APIConfig{ApiKey: &credential, BaseURL: &baseURL}
+		modelName := "SoMark-model"
+
+		if err := driver.VerifyOCRConnection(t.Context(), config); err != nil {
+			t.Fatalf("VerifyOCRConnection: %v", err)
+		}
+		response, err := driver.OCRFile(t.Context(), &modelName, soMarkTestPDF(20), nil, config, nil, nil)
+		if err != nil || response.Text == nil || *response.Text != "parsed" {
+			t.Fatalf("response, err = %#v, %v", response, err)
+		}
+		if want := []string{"/api/v1/parse/async", "/api/v1/parse/async", "/api/v1/parse/async_check"}; !slices.Equal(paths, want) {
+			t.Fatalf("requests = %v, want %v", paths, want)
+		}
+
+		paths = nil
+		if _, err := driver.OCRFile(t.Context(), &modelName, soMarkTestPDF(21), nil, config, nil, nil); err == nil || !strings.Contains(err.Error(), "this PDF has 21") {
+			t.Fatalf("OCRFile over the limit: %v", err)
+		}
+		if _, err := driver.Balance(t.Context(), config); err == nil || !strings.Contains(err.Error(), "no usage to show") {
+			t.Fatalf("Balance: %v", err)
+		}
+		if len(paths) != 0 {
+			t.Fatalf("requests = %v, want none", paths)
+		}
 	}
 }

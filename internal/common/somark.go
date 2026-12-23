@@ -27,6 +27,7 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -49,6 +50,26 @@ const (
 // SoMarkRetryDelay is the wait before the first retry; it doubles up to 10s.
 // It is a variable only so tests can shorten it.
 var SoMarkRetryDelay = time.Second
+
+// SoMarkOXRBaseURL is the OXR Free API: SoMark's service without an account,
+// for small files. It is a variable only so tests can use a server of their own.
+var SoMarkOXRBaseURL = "https://free-oxr.somark.cn/api/v1"
+
+// SoMarkIsOXR reports whether address is on the host of the OXR Free API.
+func SoMarkIsOXR(address string) bool {
+	configured, err := url.Parse(strings.TrimSpace(address))
+	oxr, oxrErr := url.Parse(SoMarkOXRBaseURL)
+	return err == nil && oxrErr == nil && strings.EqualFold(configured.Hostname(), oxr.Hostname())
+}
+
+// SoMarkEndpoint returns the address and credential to send requests with. The
+// OXR Free API takes no credential, so one configured with it is dropped.
+func SoMarkEndpoint(baseURL, credential string) (string, string) {
+	if SoMarkIsOXR(baseURL) {
+		return SoMarkOXRBaseURL, ""
+	}
+	return baseURL, credential
+}
 
 // SoMarkError is a request SoMark answered with a refusal or a failure.
 type SoMarkError struct {

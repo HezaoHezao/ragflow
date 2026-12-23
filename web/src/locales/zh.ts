@@ -2246,12 +2246,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       somark: {
         statusSignIn: '当前认证方式：登录授权',
         statusApiKey: '当前认证方式：API Key',
+        statusOxr: '当前使用 OXR Free API，无需认证',
         statusNone: '尚未配置认证',
         statusDetail: '项目：{{project}} · {{site}} · 有效期至 {{date}}',
         statusExpired: '登录已失效，请重新登录',
         replaceSignIn: '填入 API Key 并保存，即可替换登录授权',
+        replaceByOxr: '保存后改用 OXR Free API，并移除当前的认证信息',
         signInAgain: '重新登录',
         useApiKey: '使用 API Key',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          '无需 API Key。单个文件不超过 10 MB / 20 页，仅支持 PDF、PNG、JPG、JPEG、BMP、TIF、TIFF、WebP；会忽略页面方向矫正，也没有用量查询。超出限制的文件请改用 SoMark API。',
         signInSite: '选择要登录的 SoMark 站点',
         siteChina: '国内站（somark.cn）',
         siteGlobal: '海外站（somark.ai）',

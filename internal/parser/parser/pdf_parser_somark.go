@@ -17,6 +17,7 @@ import (
 	pdfreader "github.com/ledongthuc/pdf"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity/models"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/utility"
 )
@@ -57,15 +58,25 @@ func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parse
 	if strings.TrimSpace(apiKey) == "" && !parser.UseTenantModelConfig {
 		apiKey = strings.TrimSpace(common.GetEnv(common.EnvSOMarkAPIKey))
 	}
-	taskID, err := soMarkSubmit(ctx, strings.TrimRight(baseURL, "/"), filename, data, parser, apiKey)
+	baseURL, apiKey = common.SoMarkEndpoint(strings.TrimRight(baseURL, "/"), apiKey)
+	oxr := common.SoMarkIsOXR(baseURL)
+	if oxr {
+		if err := models.SoMarkCheckOXR(ctx, data); err != nil {
+			return ParseResult{Err: fmt.Errorf("parser: SoMark: %w", err)}
+		}
+	}
+	taskID, err := soMarkSubmit(ctx, baseURL, filename, data, parser, apiKey)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	result, err := soMarkPoll(ctx, strings.TrimRight(baseURL, "/"), taskID, apiKey)
+	result, err := soMarkPoll(ctx, baseURL, taskID, apiKey)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
 	items, pageCount, warnings := soMarkItems(ctx, result, parser.SoMarkKeepHeaderFooter, soMarkPagePointSizes(data))
+	if oxr && parser.envOrBool(common.EnvSOMarkEnablePageRotate, parser.SoMarkEnablePageRotate) {
+		warnings = append(warnings, "the OXR Free API ignores page rotation; use the SoMark API for it")
+	}
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}

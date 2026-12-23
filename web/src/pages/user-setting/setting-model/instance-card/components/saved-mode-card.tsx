@@ -143,11 +143,13 @@ export function SavedModeCard({
   );
   const [chosenMethod, setChosenMethod] = useState<SoMarkAuthMethod>();
   // Until the user picks one, the card shows the method the instance uses.
-  const soMarkMethod =
-    chosenMethod ??
-    (soMarkStatus && soMarkStatus.method !== 'sign_in'
-      ? SoMarkAuthMethod.ApiKey
-      : SoMarkAuthMethod.SignIn);
+  const savedMethod =
+    soMarkStatus?.method === 'oxr'
+      ? SoMarkAuthMethod.Oxr
+      : soMarkStatus && soMarkStatus.method !== 'sign_in'
+        ? SoMarkAuthMethod.ApiKey
+        : SoMarkAuthMethod.SignIn;
+  const soMarkMethod = chosenMethod ?? savedMethod;
   const fields =
     isSoMark && soMarkMethod !== SoMarkAuthMethod.ApiKey
       ? formFields.map((field) =>
@@ -264,12 +266,15 @@ export function SavedModeCard({
               status={soMarkStatus}
             />
           )}
-          {isSoMark && soMarkStatus && soMarkStatus.method !== 'none' && (
-            <SoMarkUsageQuery
-              providerName={providerName}
-              instanceName={instanceName}
-            />
-          )}
+          {/* Usage belongs to an account, so it needs a credential. */}
+          {isSoMark &&
+            (soMarkStatus?.method === 'sign_in' ||
+              soMarkStatus?.method === 'api_key') && (
+              <SoMarkUsageQuery
+                providerName={providerName}
+                instanceName={instanceName}
+              />
+            )}
 
           <DynamicForm.Root
             key={`${providerName}-${instanceName}-false`}

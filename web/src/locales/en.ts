@@ -2680,12 +2680,18 @@ Example: Virtual Hosted Style`,
       somark: {
         statusSignIn: 'Authenticated by browser sign-in',
         statusApiKey: 'Authenticated by API Key',
+        statusOxr: 'Using the OXR Free API, no authentication needed',
         statusNone: 'Not authenticated yet',
         statusDetail: 'Project: {{project}} · {{site}} · valid until {{date}}',
         statusExpired: 'The sign-in has ended, please sign in again',
         replaceSignIn: 'Enter an API Key and save to replace the sign-in',
+        replaceByOxr:
+          'Save to switch to the OXR Free API and remove the current credential',
         signInAgain: 'Sign in again',
         useApiKey: 'Use API Key',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          'No API Key needed. Up to 10 MB / 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only. It ignores page rotation and has no usage query. Use the SoMark API for larger files.',
         signInSite: 'Choose the SoMark site to sign in to',
         siteChina: 'China (somark.cn)',
         siteGlobal: 'Global (somark.ai)',

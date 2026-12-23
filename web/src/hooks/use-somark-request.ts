@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 
 /** How a saved SoMark instance is authenticated. */
 export interface SoMarkAuthStatus {
-  method: 'sign_in' | 'api_key' | 'none';
+  method: 'sign_in' | 'api_key' | 'oxr' | 'none';
   project_name?: string;
   base_url?: string;
   /** When the sign-in ends, in Unix seconds; absent once it is over. */

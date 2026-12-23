@@ -885,3 +885,52 @@ func TestSoMarkPollCancelledErrorIncludesLastStatus(t *testing.T) {
 		t.Fatalf("error = %v, want the cancelled message to carry the last status", err)
 	}
 }
+
+// TestPDFParser_ParseWithResult_SoMarkOXR covers ingestion through the OXR Free
+// API: it gets no credential, says that page rotation is ignored, and refuses a
+// PDF over the page limit before it is uploaded.
+func TestPDFParser_ParseWithResult_SoMarkOXR(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.FormValue("api_key") != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("%s got a credential", r.URL.Path)
+		}
+		if r.URL.Path == "/api/v1/parse/async" {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"task-oxr"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"status":"SUCCESS","result":{"outputs":{"json":{"pages":[{"page_num":0,"blocks":[{"type":"text","content":"parsed"}]}]}}}}}`))
+	}))
+	defer server.Close()
+	previous := common.SoMarkOXRBaseURL
+	common.SoMarkOXRBaseURL = server.URL + "/api/v1"
+	t.Cleanup(func() { common.SoMarkOXRBaseURL = previous })
+
+	parse := func(pages int, rotate bool) ParseResult {
+		p := NewPDFParser()
+		p.ConfigureFromSetup(map[string]any{"parse_method": "SoMark", "somark_enable_page_rotate": rotate})
+		p.UseTenantModelConfig = true
+		p.SoMarkBaseURL, p.SoMarkAPIKey = server.URL+"/api/v1/", "sk-test"
+		return p.ParseWithResult(t.Context(), "sample.pdf", buildSoMarkPDF(t, pages, "", "/MediaBox [0 0 612 792]"))
+	}
+	ignored := func(result ParseResult) bool {
+		return strings.Contains(strings.Join(result.Warnings, "\n"), "ignores page rotation")
+	}
+	for _, rotate := range []bool{false, true} {
+		if result := parse(1, rotate); result.Err != nil || ignored(result) != rotate {
+			t.Fatalf("rotate=%v: err = %v, warnings = %v", rotate, result.Err, result.Warnings)
+		}
+	}
+	if requests != 4 {
+		t.Fatalf("requests = %d, want a submission and a check per file", requests)
+	}
+	if result := parse(21, false); result.Err == nil || !strings.Contains(result.Err.Error(), "this PDF has 21") {
+		t.Fatalf("error = %v, want the page limit", result.Err)
+	}
+	if requests != 4 {
+		t.Fatal("a file over the limit was sent")
+	}
+}

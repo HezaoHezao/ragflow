@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import { startSoMarkSignIn } from '@/services/somark-service';
-import { SoMarkAuthMethod, SoMarkSignIn } from '../somark-sign-in';
+import {
+  SoMarkAuthMethod,
+  SoMarkOxrBaseUrl,
+  SoMarkSignIn,
+} from '../somark-sign-in';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -59,9 +63,58 @@ describe('SoMarkSignIn', () => {
   });
 });
 
+describe('SoMarkSignIn with the OXR Free API', () => {
+  const renderWith = (values: Record<string, string>) => {
+    const ref = {
+      current: {
+        getValues: (name: string) => values[name],
+        form: {
+          setValue: (name: string, value: string) => {
+            values[name] = value;
+          },
+        },
+      },
+    };
+    const onMethodChange = jest.fn();
+    render(
+      <SoMarkSignIn
+        providerName="SoMark"
+        formRef={ref as any}
+        method={SoMarkAuthMethod.Oxr}
+        onMethodChange={onMethodChange}
+      />,
+    );
+    return onMethodChange;
+  };
+
+  it('fills in its address without a key, and restores both on the way back', () => {
+    const saved = { api_key: '********', base_url: 'https://somark.ai/api/v1' };
+    const values: Record<string, string> = { ...saved };
+    const onMethodChange = renderWith(values);
+
+    fireEvent.click(screen.getByText('useOxr'));
+    fireEvent.click(screen.getByText('useOxr'));
+    expect(onMethodChange).toHaveBeenCalledWith(SoMarkAuthMethod.Oxr);
+    expect(values).toEqual({ api_key: '', base_url: SoMarkOxrBaseUrl });
+    expect(screen.getByText('oxrLimits')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('useApiKey'));
+    expect(values).toEqual(saved);
+  });
+
+  it('asks for an address when an instance saved with it moves to an API key', () => {
+    const values = { api_key: '', base_url: SoMarkOxrBaseUrl };
+    renderWith(values);
+
+    fireEvent.click(screen.getByText('useApiKey'));
+    expect(values).toEqual({ api_key: '', base_url: '' });
+  });
+});
+
 describe('SoMarkSignIn status', () => {
   it.each([
     [{ method: 'api_key' as const }, 'statusApiKey', 'signIn'],
+    [{ method: 'oxr' as const }, 'statusOxr', 'signIn'],
     [
       {
         method: 'sign_in' as const,
