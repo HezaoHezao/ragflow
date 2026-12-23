@@ -41,7 +41,7 @@ import (
 // it reaches SUCCESS and carries the parsed block structure in
 // data.result.outputs.json. Authentication is a form field (api_key), not an
 // Authorization header, and self-hosted deployments may run without a key -
-// hence AllowEmptyAPIKey. The same protocol is implemented by the DeepDoc
+// hence AllowEmptyAPIKey. The OXR Free API never gets one. The same protocol is implemented by the DeepDoc
 // parser path (internal/parser/parser/pdf_parser_somark.go); this driver
 // serves the model-provider surface (connection verification and the
 // /v1/file/ocr route).
@@ -160,16 +160,77 @@ func isSoMarkQueryStatusMessage(message string) bool {
 // content-type detection. OCRFile has no filename parameter, so the driver
 // sniffs the well-known magic prefixes; anything else defaults to PDF.
 func soMarkFormFileName(content []byte) string {
-	switch {
-	case len(content) >= 4 && string(content[:4]) == "%PDF":
-		return "document.pdf"
-	case len(content) >= 8 && content[0] == 0x89 && content[1] == 'P' && content[2] == 'N' && content[3] == 'G':
-		return "image.png"
-	case len(content) >= 2 && content[0] == 0xFF && content[1] == 0xD8:
-		return "image.jpg"
-	default:
-		return "document.pdf"
+	if suffix := soMarkFileSuffix(content); suffix != "" && suffix != ".pdf" {
+		return "image" + suffix
 	}
+	return "document.pdf"
+}
+
+// soMarkFileSuffix tells the type of a file from its first bytes. It knows the
+// types the OXR Free API takes, and returns "" for any other.
+func soMarkFileSuffix(content []byte) string {
+	switch {
+	case bytes.Contains(content[:min(len(content), 1024)], []byte("%PDF-")):
+		return ".pdf"
+	case bytes.HasPrefix(content, []byte("\x89PNG")):
+		return ".png"
+	case bytes.HasPrefix(content, []byte("\xff\xd8")):
+		return ".jpg"
+	case bytes.HasPrefix(content, []byte("BM")):
+		return ".bmp"
+	case bytes.HasPrefix(content, []byte("II*\x00")), bytes.HasPrefix(content, []byte("MM\x00*")):
+		return ".tif"
+	case len(content) >= 12 && string(content[:4]) == "RIFF" && string(content[8:12]) == "WEBP":
+		return ".webp"
+	}
+	return ""
+}
+
+// The largest file the OXR Free API parses in full.
+const (
+	soMarkOXRMaxBytes = 10 << 20
+	soMarkOXRMaxPages = 20
+)
+
+// SoMarkCheckOXR refuses a file the OXR Free API would not parse in full, before
+// it is uploaded. Nothing is cut to fit.
+func SoMarkCheckOXR(ctx context.Context, content []byte) error {
+	const notUploaded = "the file was not uploaded; use the SoMark API for it"
+	suffix := soMarkFileSuffix(content)
+	if suffix == "" {
+		return fmt.Errorf("the OXR Free API takes PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP files only: %s", notUploaded)
+	}
+	if len(content) > soMarkOXRMaxBytes {
+		return fmt.Errorf("the OXR Free API takes files up to 10 MB and this one is %.2f MB: %s", float64(len(content))/(1<<20), notUploaded)
+	}
+	if suffix != ".pdf" {
+		return nil
+	}
+	pages := soMarkPDFPages(ctx, content)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if pages <= 0 {
+		return fmt.Errorf("the OXR Free API takes up to %d pages per file and the page count of this PDF could not be read: %s", soMarkOXRMaxPages, notUploaded)
+	}
+	if pages > soMarkOXRMaxPages {
+		return fmt.Errorf("the OXR Free API takes up to %d pages per file and this PDF has %d: %s", soMarkOXRMaxPages, pages, notUploaded)
+	}
+	return nil
+}
+
+// soMarkConfig returns the config to send requests with, and whether it is the
+// OXR Free API's, which holds an address and no credential.
+func (s *SoMarkModel) soMarkConfig(apiConfig *APIConfig) (*APIConfig, bool, error) {
+	baseURL, err := s.baseModel.GetBaseURL(apiConfig)
+	if err != nil {
+		return nil, false, err
+	}
+	if !common.SoMarkIsOXR(baseURL) {
+		return apiConfig, false, nil
+	}
+	baseURL, _ = common.SoMarkEndpoint(baseURL, "")
+	return &APIConfig{BaseURL: &baseURL}, true, nil
 }
 
 // soMarkSubmit uploads the document and returns the async task id. The form
@@ -401,6 +462,15 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 		// the file bytes directly.
 		return nil, fmt.Errorf("SoMark requires file content")
 	}
+	apiConfig, oxr, err := s.soMarkConfig(apiConfig)
+	if err != nil {
+		return nil, err
+	}
+	if oxr {
+		if err := SoMarkCheckOXR(ctx, content); err != nil {
+			return nil, err
+		}
+	}
 
 	apiKey := ""
 	if apiConfig != nil && apiConfig.ApiKey != nil {
@@ -503,6 +573,13 @@ func (s *SoMarkModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[st
 	if err := s.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
+	apiConfig, oxr, err := s.soMarkConfig(apiConfig)
+	if err != nil {
+		return nil, err
+	}
+	if oxr {
+		return nil, errors.New("the OXR Free API has no account, so there is no usage to show; use the SoMark API for it")
+	}
 	credential := ""
 	if apiConfig != nil && apiConfig.ApiKey != nil {
 		credential = strings.TrimSpace(*apiConfig.ApiKey)
@@ -598,6 +675,10 @@ func (s *SoMarkModel) CheckConnection(ctx context.Context, apiConfig *APIConfig)
 // waiting for that probe task to finish.
 func (s *SoMarkModel) VerifyOCRConnection(ctx context.Context, apiConfig *APIConfig) error {
 	if err := s.baseModel.APIConfigCheck(apiConfig); err != nil {
+		return err
+	}
+	apiConfig, _, err := s.soMarkConfig(apiConfig)
+	if err != nil {
 		return err
 	}
 	submitURL, err := s.baseModel.EndpointURL(apiConfig, s.baseModel.URLSuffix.OCR)

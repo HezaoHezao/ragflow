@@ -246,6 +246,8 @@ const (
 	SoMarkAuthBySignIn = "sign_in"
 	SoMarkAuthByAPIKey = "api_key"
 	SoMarkAuthNone     = "none"
+	// SoMarkAuthOXR is the OXR Free API, which takes no credential.
+	SoMarkAuthOXR = "oxr"
 )
 
 // SoMarkAuthStatus tells the settings page how a saved instance is
@@ -263,6 +265,13 @@ func (m *ModelProviderService) SoMarkInstanceAuthStatus(ctx context.Context, pro
 	_, instance, code, err := m.soMarkInstance(ctx, providerName, instanceName)
 	if err != nil {
 		return nil, code, err
+	}
+	// The address decides first: a credential saved with this one is never sent.
+	var extra struct {
+		BaseURL string `json:"base_url"`
+	}
+	if json.Unmarshal([]byte(instance.Extra), &extra) == nil && common.SoMarkIsOXR(extra.BaseURL) {
+		return &SoMarkAuthStatus{Method: SoMarkAuthOXR, BaseURL: common.SoMarkOXRBaseURL}, common.CodeSuccess, nil
 	}
 	sessionID, isSession := strings.CutPrefix(instance.APIKey, common.SoMarkSessionPrefix)
 	if !isSession {

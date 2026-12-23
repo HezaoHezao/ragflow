@@ -23,13 +23,15 @@ import { cn } from '@/lib/utils';
 import { pollSoMarkSignIn, startSoMarkSignIn } from '@/services/somark-service';
 import { useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { KeyRound, LogIn } from 'lucide-react';
+import { FileText, KeyRound, LogIn } from 'lucide-react';
 import { FC, RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export enum SoMarkAuthMethod {
   SignIn = 'sign-in',
   ApiKey = 'api-key',
+  /** The OXR Free API: a fixed address and no credential. */
+  Oxr = 'oxr',
 }
 
 enum SoMarkSite {
@@ -42,12 +44,14 @@ export const SoMarkApiKeyFields = ['api_key', 'base_url'];
 
 const SessionPrefix = 'somark-session:';
 
+export const SoMarkOxrBaseUrl = 'https://free-oxr.somark.cn/api/v1';
+
 interface SoMarkSignInProps {
   providerName: string;
   /** Set for a saved instance: the server stores the sign-in on it. */
   instanceName?: string;
   formRef: RefObject<DynamicFormRef | null>;
-  /** The chosen method, for a card that also takes an API key. */
+  /** The chosen method, for a card that also offers the other methods. */
   method?: SoMarkAuthMethod;
   /** Leave out to offer sign-in only. */
   onMethodChange?: (method: SoMarkAuthMethod) => void;
@@ -61,8 +65,8 @@ interface Waiting {
 }
 
 /**
- * How the SoMark provider card gets its credential: browser sign-in or an API
- * Key. Sign-in asks for the site, opens SoMark's approval page in a popup and
+ * How the SoMark provider card gets its credential: browser sign-in, an API
+ * Key, or none at all with the OXR Free API. Sign-in asks for the site, opens SoMark's approval page in a popup and
  * polls until the user has decided. A new instance gets the returned
  * credential in its form; a saved one is updated by the server.
  */
@@ -81,6 +85,8 @@ export const SoMarkSignIn: FC<SoMarkSignInProps> = ({
   const [choosingSite, setChoosingSite] = useState(false);
   // Bumped to abandon the running poll loop.
   const attempt = useRef(0);
+  // The fields as they were before the OXR Free API replaced them.
+  const beforeOxr = useRef<Record<string, string> | null>(null);
 
   useEffect(
     () => () => {
@@ -186,24 +192,55 @@ export const SoMarkSignIn: FC<SoMarkSignInProps> = ({
     [finish, instanceName, providerName, t],
   );
 
-  const chooseSignIn = useCallback(() => {
-    setChoosingSite(true);
-    onMethodChange?.(SoMarkAuthMethod.SignIn);
-  }, [onMethodChange]);
+  const leaveOxr = useCallback(() => {
+    Object.entries(beforeOxr.current ?? {}).forEach(([name, value]) =>
+      setField(name, value),
+    );
+    beforeOxr.current = null;
+  }, [setField]);
 
-  const chooseApiKey = useCallback(() => {
-    // Abandons a sign-in that is still waiting.
+  // Abandons a sign-in that is still waiting.
+  const leaveSignIn = useCallback(() => {
     attempt.current += 1;
     setWaiting(null);
     setProject(null);
     setChoosingSite(false);
+  }, []);
+
+  const chooseSignIn = useCallback(() => {
+    leaveOxr();
+    setChoosingSite(true);
+    onMethodChange?.(SoMarkAuthMethod.SignIn);
+  }, [leaveOxr, onMethodChange]);
+
+  const chooseApiKey = useCallback(() => {
+    leaveSignIn();
+    leaveOxr();
     // A sign-in credential is not a key the user can edit.
     const key = formRef.current?.getValues('api_key');
     if (typeof key === 'string' && key.startsWith(SessionPrefix)) {
       setField('api_key', '');
     }
+    // An instance saved with the OXR Free API has no address to go back to.
+    if (formRef.current?.getValues('base_url') === SoMarkOxrBaseUrl) {
+      setField('base_url', '');
+    }
     onMethodChange?.(SoMarkAuthMethod.ApiKey);
-  }, [formRef, onMethodChange, setField]);
+  }, [formRef, leaveOxr, leaveSignIn, onMethodChange, setField]);
+
+  const chooseOxr = useCallback(() => {
+    leaveSignIn();
+    const baseUrl = formRef.current?.getValues('base_url') ?? '';
+    if (baseUrl !== SoMarkOxrBaseUrl) {
+      beforeOxr.current = {
+        api_key: formRef.current?.getValues('api_key') ?? '',
+        base_url: baseUrl,
+      };
+    }
+    setField('api_key', '');
+    setField('base_url', SoMarkOxrBaseUrl);
+    onMethodChange?.(SoMarkAuthMethod.Oxr);
+  }, [formRef, leaveSignIn, onMethodChange, setField]);
 
   const signInChina = useCallback(() => signIn(SoMarkSite.China), [signIn]);
   const signInGlobal = useCallback(() => signIn(SoMarkSite.Global), [signIn]);
@@ -234,7 +271,9 @@ export const SoMarkSignIn: FC<SoMarkSignInProps> = ({
                 ? 'statusSignIn'
                 : status.method === 'api_key'
                   ? 'statusApiKey'
-                  : 'statusNone',
+                  : status.method === 'oxr'
+                    ? 'statusOxr'
+                    : 'statusNone',
             )}
           </div>
           {signedIn && (
@@ -251,6 +290,9 @@ export const SoMarkSignIn: FC<SoMarkSignInProps> = ({
           {signedIn && method === SoMarkAuthMethod.ApiKey && (
             <p className="text-xs text-text-secondary">{t('replaceSignIn')}</p>
           )}
+          {status.method !== 'oxr' && method === SoMarkAuthMethod.Oxr && (
+            <p className="text-xs text-text-secondary">{t('replaceByOxr')}</p>
+          )}
         </div>
       )}
 
@@ -266,18 +308,36 @@ export const SoMarkSignIn: FC<SoMarkSignInProps> = ({
           {t(signedIn ? 'signInAgain' : 'signIn')}
         </Button>
         {onMethodChange && (
-          <Button
-            type="button"
-            variant={method === SoMarkAuthMethod.ApiKey ? 'default' : 'outline'}
-            className="flex-1"
-            aria-pressed={method === SoMarkAuthMethod.ApiKey}
-            onClick={chooseApiKey}
-          >
-            <KeyRound size={14} />
-            {t('useApiKey')}
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant={
+                method === SoMarkAuthMethod.ApiKey ? 'default' : 'outline'
+              }
+              className="flex-1"
+              aria-pressed={method === SoMarkAuthMethod.ApiKey}
+              onClick={chooseApiKey}
+            >
+              <KeyRound size={14} />
+              {t('useApiKey')}
+            </Button>
+            <Button
+              type="button"
+              variant={method === SoMarkAuthMethod.Oxr ? 'default' : 'outline'}
+              className="flex-1"
+              aria-pressed={method === SoMarkAuthMethod.Oxr}
+              onClick={chooseOxr}
+            >
+              <FileText size={14} />
+              {t('useOxr')}
+            </Button>
+          </>
         )}
       </div>
+
+      {method === SoMarkAuthMethod.Oxr && (
+        <p className="text-sm text-text-secondary">{t('oxrLimits')}</p>
+      )}
 
       {signingIn && (
         <div className="flex flex-col gap-2">

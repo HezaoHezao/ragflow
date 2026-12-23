@@ -175,3 +175,21 @@ func TestSoMarkHintLeavesUnknownCodesAlone(t *testing.T) {
 		t.Fatalf("hint = %q, want the credential hint for an unknown 403 reason", hint)
 	}
 }
+
+func TestSoMarkEndpoint(t *testing.T) {
+	for _, tc := range []struct{ address, credential, wantAddress, wantCredential string }{
+		{"https://somark.cn/api/v1", "sk-1", "https://somark.cn/api/v1", "sk-1"},
+		{"http://10.0.0.5:8000/api/v1", "", "http://10.0.0.5:8000/api/v1", ""},
+		{"https://free-oxr.somark.cn/api/v1", "sk-1", SoMarkOXRBaseURL, ""},
+		{" http://FREE-OXR.somark.cn:80/ ", SoMarkSessionPrefix + "s1", SoMarkOXRBaseURL, ""},
+		{"https://free-oxr.somark.cn.example.com/api/v1", "sk-1", "https://free-oxr.somark.cn.example.com/api/v1", "sk-1"},
+	} {
+		address, credential := SoMarkEndpoint(tc.address, tc.credential)
+		if address != tc.wantAddress || credential != tc.wantCredential {
+			t.Errorf("SoMarkEndpoint(%q, %q) = %q, %q", tc.address, tc.credential, address, credential)
+		}
+	}
+	if SoMarkIsOXR("") {
+		t.Error("an empty address is not the OXR Free API")
+	}
+}
